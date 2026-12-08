@@ -47,4 +47,5 @@ Le dossier `data/` (paires de préférences) est créé par le notebook 1 et n'e
 
 ## Résultats
 
-*À compléter.*
+
+
