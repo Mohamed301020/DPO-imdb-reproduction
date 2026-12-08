@@ -26,7 +26,7 @@ ppo:                                # notebook 03 (PPO-GT : vraie récompense)
 reward_model:                       # étape 1 du RLHF classique (notebook 04)
   lr: 1.0e-5
   batch_size: 16
-  n_epochs: 1
+  n_epochs: 3                       # comme le papier (annexe C.1)
 
 variation:                          # notebook 04 : préférences bruitées
   noise_rates: [0.0, 0.2, 0.4]      # proportion de paires inversées
