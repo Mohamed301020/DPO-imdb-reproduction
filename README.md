@@ -4,7 +4,7 @@ Projet du module **AIHM – Interactive Robot Learning** (Sorbonne Université, 
 
 **Papier :** Rafailov et al. (2023), *Direct Preference Optimization: Your Language Model is Secretly a Reward Model*, NeurIPS 2023 — [arXiv:2305.18290](https://arxiv.org/abs/2305.18290)
 
-**Groupe :** Mohammad Abdelazim, Adham
+**Groupe :** Mohammad Abdelazim, Adham Hamdi
 
 ## Objectif
 
@@ -47,4 +47,5 @@ Le dossier `data/` (paires de préférences) est créé par le notebook 1 et n'e
 
 ## Résultats
 
-*À compléter.*
+
+
