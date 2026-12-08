@@ -1,0 +1,36 @@
+# Réglages du projet (mêmes valeurs que les notebooks 02 et 03)
+
+model: lvwerra/gpt2-imdb            # π_ref : GPT-2 small fine-tuné sur IMDb
+classifier: lvwerra/distilbert-imdb # « l'humain » : classifieur de sentiment
+seed: 0
+n_eval_prompts: 100                 # prompts de test
+max_new_tokens: 40                  # longueur des suites générées
+
+dpo:                                # notebook 02 (papier : β ∈ {0.05, 0.1, 1, 5})
+  betas: [0.05, 0.1, 1.0, 5.0]
+  lr: 5.0e-6                        # papier : 1e-6 (mais ~50x plus de données)
+  batch_size: 16                    # papier : 64
+  warmup: 20                        # papier : 150
+  n_epochs: 1
+  eval_every: 25
+
+ppo:                                # notebook 03 (PPO-GT : vraie récompense)
+  kl_coefs: [0.02, 0.05, 0.1, 0.2]  # papier : cible de KL ∈ {3, 6, 9, 12}
+  n_iters: 100
+  batch: 32
+  mini_batch: 8
+  ppo_epochs: 4
+  lr: 1.41e-5
+  eval_every: 10
+
+reward_model:                       # étape 1 du RLHF classique (notebook 04)
+  lr: 1.0e-5
+  batch_size: 16
+  n_epochs: 1
+
+variation:                          # notebook 04 : préférences bruitées
+  noise_rates: [0.0, 0.2, 0.4]      # proportion de paires inversées
+  beta: 0.1                         # β pour DPO et cDPO
+  cdpo_label_smoothing: 0.1         # cDPO : « je fais confiance aux labels à 90 % »
+  ppo_kl_coef: 0.05
+  ppo_n_iters: 60

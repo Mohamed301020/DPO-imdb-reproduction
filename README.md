@@ -32,8 +32,9 @@ Le code officiel des auteurs ([eric-mitchell/direct-preference-optimization](htt
 | `01_reference_et_paires.ipynb` | Charge π_ref et le classifieur, génère 4 suites par prompt, construit les paires chosen / rejected | ✅ |
 | `02_dpo.ipynb` | Entraînement DPO sur les paires, pour 4 valeurs de β + courbe récompense vs KL | ✅ |
 | `03_ppo.ipynb` | Baseline PPO-GT (classifieur comme récompense) + courbe DPO vs PPO | ✅ |
-| `04_variation_bruit.ipynb` | Préférences bruitées : DPO, PPO et cDPO | à faire |
-| `src/dpo_utils.py` | Code commun (chargement, évaluation, loss DPO, entraînement DPO et PPO, ajout de bruit), réutilisé par le notebook 4 | ✅ |
+| `04_variation_bruit.ipynb` | Préférences bruitées (0 / 20 / 40 %) : DPO, cDPO et RLHF (modèle de récompense + PPO) | prêt, à lancer |
+| `src/dpo_utils.py` | Code commun (chargement, évaluation, loss DPO, entraînement DPO et PPO, modèle de récompense, ajout de bruit), réutilisé par le notebook 4 | ✅ |
+| `config.yaml` | Tous les réglages (DPO, PPO, modèle de récompense, variation) | ✅ |
 
 ## Lancer le projet
 

@@ -6,7 +6,8 @@ pour pouvoir le réutiliser (notamment pour la variation « préférences bruit�
 
 Utilisation dans un notebook :
 
-    from src.dpo_utils import Setup, train_dpo, train_ppo, evaluate, add_noise
+    from src.dpo_utils import Setup, train_dpo, train_ppo, evaluate, add_noise, load_config
+    cfg = load_config()               # réglages dans config.yaml
     S = Setup()                       # charge π_ref, le classifieur, les prompts de test
     policy, hist = train_dpo(S, pairs, beta=0.1)
 """
@@ -25,6 +26,13 @@ MODEL_NAME = "lvwerra/gpt2-imdb"
 CLASSIFIER_NAME = "lvwerra/distilbert-imdb"
 
 
+def load_config(path="config.yaml"):
+    """Lit les réglages du projet."""
+    import yaml
+    with open(path) as f:
+        return yaml.safe_load(f)
+
+
 # ---------------------------------------------------------------------------
 # 1. Chargement : π_ref, classifieur, prompts de test
 # ---------------------------------------------------------------------------
@@ -32,7 +40,7 @@ class Setup:
     """Regroupe tout ce qui est partagé entre les expériences."""
 
     def __init__(self, device=None, n_eval_prompts=100, max_new_tokens=40, seed=0,
-                 classifier_device="cpu"):
+                 classifier_device="cpu", model_name=MODEL_NAME, classifier_name=CLASSIFIER_NAME):
         if device is None:
             device = "mps" if torch.backends.mps.is_available() else "cpu"
         self.device = device
@@ -40,16 +48,16 @@ class Setup:
         self.seed = seed
 
         # tokenizer + π_ref (figé)
-        self.tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.tokenizer.pad_token = self.tokenizer.eos_token
         self.tokenizer.padding_side = "left"
-        self.ref_model = AutoModelForCausalLM.from_pretrained(MODEL_NAME).to(device)
+        self.ref_model = AutoModelForCausalLM.from_pretrained(model_name).to(device)
         self.ref_model.eval()
         for p in self.ref_model.parameters():
             p.requires_grad = False
 
         # classifieur de sentiment = « l'humain »
-        self.sentiment = pipeline("sentiment-analysis", model=CLASSIFIER_NAME, top_k=None,
+        self.sentiment = pipeline("sentiment-analysis", model=classifier_name, top_k=None,
                                   function_to_apply="softmax", device=classifier_device)
 
         # prompts de test (mêmes que dans les notebooks 2 et 3)
@@ -288,3 +296,82 @@ def add_noise(pairs, rate, seed=0):
             p["r_chosen"], p["r_rejected"] = p.get("r_rejected"), p.get("r_chosen")
         noisy.append(p)
     return noisy
+
+
+# ---------------------------------------------------------------------------
+# 6. Modèle de récompense (étape 1 du RLHF classique)
+# ---------------------------------------------------------------------------
+class RewardModel(nn.Module):
+    """GPT-2 (initialisé depuis π_ref) + une tête linéaire qui donne une note."""
+
+    def __init__(self, base_model):
+        super().__init__()
+        self.body = copy.deepcopy(base_model)
+        for p in self.body.parameters():
+            p.requires_grad = True
+        self.head = nn.Linear(self.body.config.n_embd, 1)
+
+    def forward(self, ids, attn):
+        h = self.body(input_ids=ids, attention_mask=attn, output_hidden_states=True).hidden_states[-1]
+        last = attn.sum(-1) - 1                            # dernier vrai token
+        return self.head(h[torch.arange(ids.shape[0]), last]).squeeze(-1)
+
+
+def _encode_right(S, texts, max_len=64):
+    tok = S.tokenizer
+    all_ids = [tok(t)["input_ids"][:max_len] or [tok.eos_token_id] for t in texts]
+    L = max(len(x) for x in all_ids)
+    ids = torch.tensor([x + [tok.pad_token_id] * (L - len(x)) for x in all_ids], device=S.device)
+    attn = torch.tensor([[1] * len(x) + [0] * (L - len(x)) for x in all_ids], device=S.device)
+    return ids, attn
+
+
+def train_reward_model(S, train_pairs, lr=1e-5, batch_size=16, n_epochs=1, seed=0, clean_pairs=None):
+    """Entraîne un modèle de récompense sur les paires (loss de Bradley-Terry).
+
+    Renvoie (reward_fn, précision), où reward_fn(texts) -> notes normalisées, et
+    précision = % de paires de `clean_pairs` (vrais labels) que le modèle classe correctement.
+    """
+    rng = random.Random(seed)
+    rm = RewardModel(S.ref_model).to(S.device)
+    rm.eval()                                              # pas de dropout
+    opt = torch.optim.Adam(rm.parameters(), lr=lr)
+    t0 = time.time()
+    for _ in range(n_epochs):
+        order = list(range(len(train_pairs)))
+        rng.shuffle(order)
+        for b in range(0, len(order), batch_size):
+            batch = [train_pairs[i] for i in order[b:b + batch_size]]
+            ids_c, att_c = _encode_right(S, [x["prompt"] + x["chosen"] for x in batch])
+            ids_r, att_r = _encode_right(S, [x["prompt"] + x["rejected"] for x in batch])
+            loss = -F.logsigmoid(rm(ids_c, att_c) - rm(ids_r, att_r)).mean()   # Bradley-Terry
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(rm.parameters(), 1.0)
+            opt.step()
+    rm.requires_grad_(False)
+
+    @torch.no_grad()
+    def raw_scores(texts, bs=32):
+        out = []
+        for i in range(0, len(texts), bs):
+            ids, att = _encode_right(S, texts[i:i + bs])
+            out += rm(ids, att).tolist()
+        return out
+
+    # normalisation des notes (moyenne 0, écart-type 1) pour PPO
+    ref_texts = [x["prompt"] + x["chosen"] for x in train_pairs[:500]] + \
+                [x["prompt"] + x["rejected"] for x in train_pairs[:500]]
+    ref_s = np.array(raw_scores(ref_texts))
+    mu, sd = float(ref_s.mean()), float(ref_s.std() + 1e-8)
+
+    def reward_fn(texts):
+        return [(s - mu) / sd for s in raw_scores(texts)]
+
+    acc = None
+    if clean_pairs is not None:
+        sc = raw_scores([x["prompt"] + x["chosen"] for x in clean_pairs])
+        sr = raw_scores([x["prompt"] + x["rejected"] for x in clean_pairs])
+        acc = float(np.mean([a > b for a, b in zip(sc, sr)]))
+    print(f"modèle de récompense entraîné en {time.time() - t0:.0f}s | précision sur les vrais labels : {acc}")
+    return reward_fn, acc
