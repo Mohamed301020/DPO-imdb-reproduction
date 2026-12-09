@@ -312,7 +312,8 @@ class RewardModel(nn.Module):
         self.head = nn.Linear(self.body.config.n_embd, 1)
 
     def forward(self, ids, attn):
-        h = self.body(input_ids=ids, attention_mask=attn, output_hidden_states=True).hidden_states[-1]
+        # on passe seulement par le transformer (pas la tête de langage) → beaucoup plus rapide
+        h = self.body.transformer(input_ids=ids, attention_mask=attn).last_hidden_state
         last = attn.sum(-1) - 1                            # dernier vrai token
         return self.head(h[torch.arange(ids.shape[0]), last]).squeeze(-1)
 
