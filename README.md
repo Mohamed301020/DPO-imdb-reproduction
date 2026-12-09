@@ -1,53 +1,69 @@
-# DPO – Reproduction de l'expérience IMDb (version réduite)
+# When does multimodal fusion work? A controlled synthetic benchmark
 
-Projet du module **AIHM – Interactive Robot Learning** (Sorbonne Université, 2026–2027).
+> **University lab assignment (TP)**: completed for the *Deep Learning Avancé et Apprentissage Multimodal* course, M2 Intelligent Systems, Sorbonne Université. The lab structure and the data generator (`multimodal_gen.py`) were provided by the course; the implementations, experiments, analysis and the two extra scenarios (F, G) are my own work.
 
-**Papier :** Rafailov et al. (2023), *Direct Preference Optimization: Your Language Model is Secretly a Reward Model*, NeurIPS 2023 — [arXiv:2305.18290](https://arxiv.org/abs/2305.18290)
+Image + 1D signal + tabular data are generated from known latent variables, so we know exactly how the label information is spread across modalities. This makes it possible to **explain** why each fusion strategy wins or fails instead of just observing it.
 
-**Groupe :** Mohammad Abdelazim, Adham Hamdi
+## Scenarios
 
-## Objectif
+| Scenario | How the label depends on the modalities |
+|---|---|
+| **A** Redundancy | every modality sees the same latent |
+| **B** Uniqueness | each modality carries its own part of the label |
+| **C** Synergy | XOR of a bit in the image and a bit in the signal: each modality alone is at chance |
+| **D** Imbalance | clean, easy image + noisy, harder signal |
+| **E** Corruption | redundant data, a modality is corrupted or missing at test time |
+| **F** *(my own)* Asymmetric noise | redundant data, only the signal gets noisier |
+| **G** *(my own)* Conflicting modalities | the signal "lies" (shows the opposite) on 20–40% of samples |
 
-1. **Reproduire en version réduite** l'expérience « IMDb sentiment » du papier (section 6.1, figure 2 gauche) : à partir du début d'une critique de film, le modèle doit écrire une suite **positive**. On compare **DPO** et **PPO** (RLHF classique) sur les mêmes données de préférences, et on trace la récompense en fonction du KL au modèle de référence.
-2. **Ajouter une variation** que le papier ne teste pas : **préférences bruitées** (une partie des paires est inversée, comme un humain qui se trompe). On compare DPO, PPO et cDPO (DPO avec lissage des labels).
-3. **Expliquer** ce qui change et pourquoi.
+## Methods compared
 
-## Différences avec le papier (version réduite)
+- **Early fusion**: concatenated features → logistic regression, MLP, gradient boosting (scikit-learn)
+- **Late fusion**: averaging unimodal logits, stacking with a meta-learner
+- **Intermediate fusion** (PyTorch, learned encoders: CNN for images, FFT + MLP for signals, MLP for tabular): concatenation, **gated fusion** (input-dependent modality weights), **bilinear / tensor fusion**
+- **Training recipes**: joint training, **modality dropout**, unimodal pretraining then fusion
 
-| | Papier (annexe C.1) | Ce projet |
-|---|---|---|
-| Modèle de référence π_ref | GPT-2-large + SFT sur IMDb | GPT-2 small déjà fine-tuné sur IMDb (`lvwerra/gpt2-imdb`) |
-| Classifieur (récompense) | `siebert/sentiment-roberta-large-english` | `lvwerra/distilbert-imdb` |
-| Prompts | 25 000 débuts de critiques (2 à 8 tokens) | 500 débuts de critiques (2 à 8 tokens) |
-| Paires | 4 suites par prompt → 6 paires | 4 suites par prompt → 6 paires (3000 paires) |
-| β (DPO) | 0,05 / 0,1 / 1 / 5 | 0,05 / 0,1 / 1 / 5 |
-| Matériel | GPU | MacBook (CPU / MPS) |
+## Key results
 
-Le code officiel des auteurs ([eric-mitchell/direct-preference-optimization](https://github.com/eric-mitchell/direct-preference-optimization)) ne contient pas l'expérience IMDb et cible des GPU. On a donc réimplémenté l'expérience à partir de la description du papier, en **réutilisant la loss DPO de l'implémentation officielle**.
+**Synergy (C): only models that can combine modalities nonlinearly solve the XOR**
 
-## Organisation
+| Model | Accuracy |
+|---|---|
+| Oracle | 0.928 |
+| Best single modality | 0.504 |
+| Late fusion (average) | 0.507 |
+| Intermediate concat + linear head | 0.492 |
+| Intermediate concat + MLP head | 0.905 |
+| Gated fusion + MLP head | 0.908 |
+| **Bilinear fusion + linear head** | **0.909** |
 
-| Fichier | Rôle | Statut |
-|---|---|---|
-| `01_reference_et_paires.ipynb` | Charge π_ref et le classifieur, génère 4 suites par prompt, construit les paires chosen / rejected | ✅ |
-| `02_dpo.ipynb` | Entraînement DPO sur les paires, pour 4 valeurs de β + courbe récompense vs KL | ✅ |
-| `03_ppo.ipynb` | Baseline PPO-GT (classifieur comme récompense) + courbe DPO vs PPO | ✅ |
-| `04_variation_bruit.ipynb` | Préférences bruitées (0 / 20 / 40 %) : DPO, cDPO et RLHF (modèle de récompense + PPO) | prêt, à lancer |
-| `src/dpo_utils.py` | Code commun (chargement, évaluation, loss DPO, entraînement DPO et PPO, modèle de récompense, ajout de bruit), réutilisé par le notebook 4 | ✅ |
-| `config.yaml` | Tous les réglages (DPO, PPO, modèle de récompense, variation) | ✅ |
+The bilinear product makes `b_img × b_sig` (= the XOR with ±1 bits) a linear feature, so even a linear head solves it. It also needs far fewer samples: **0.80 with 360 training samples, vs 0.50 for an early-fusion MLP**.
 
-## Lancer le projet
+**Redundancy (A): simple late fusion is the right inductive bias.** Late averaging (0.853) matches or beats early fusion (0.843–0.850) because the optimal rule is a sum of independent per-modality evidence.
+
+**Missing modalities (E): modality dropout makes the model robust**
+
+| Test condition | Joint | Joint + modality dropout | Late average |
+|---|---|---|---|
+| Clean | 0.857 | 0.858 | 0.857 |
+| Image missing | 0.812 | **0.843** | 0.831 |
+| Signal missing | 0.825 | **0.834** | 0.823 |
+
+**Imbalance (D):** the clean image dominates under joint training. Modality dropout and pretraining seemed to help the weaker signal on one seed, but **the effect disappears over 3 seeds**: always check the seed-to-seed variance before concluding.
+
+**My scenarios (F, G):** late averaging handles a noisy or "lying" modality automatically. A calibrated unimodal model on an unreliable modality outputs small logits (signal/image logit ratio drops from 1.68 to 0.12), so it gets down-weighted for free. A learned stacker is not needed.
+
+## Files
+
+| File | Content |
+|---|---|
+| `multimodal_fusion_benchmark.ipynb` | All experiments, results and analysis |
+| `multimodal_gen.py` | Synthetic data generator, **provided by the course teaching team** |
+
+## Run it
 
 ```bash
-conda create -n dpo python=3.11 -y
-conda activate dpo
-pip install -r requirements.txt ipykernel
+pip install numpy pandas matplotlib scikit-learn torch
 ```
 
-Puis ouvrir les notebooks dans l'ordre (VS Code ou Jupyter) et faire **Run All**.
-Le dossier `data/` (paires de préférences) est créé par le notebook 1 et n'est pas versionné.
-
-## Résultats
-
-
-
+Then open the notebook and run all cells (CPU is enough, the full notebook takes a few minutes).
